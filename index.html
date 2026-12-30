@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 即時猜拳</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+<style>
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;font-family:"Noto Sans TC","Microsoft JhengHei",sans-serif;color:#f8fafc;background:radial-gradient(ellipse at 50% 0%,#102d48,#080d19 60%,#050914)}
+.app{min-height:100vh;padding:14px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(320px,.9fr);gap:14px}
+.panel{min-width:0;background:linear-gradient(145deg,#101d31ef,#0a1222f5);border:1px solid #1b7890;border-radius:12px;overflow:hidden;box-shadow:0 0 24px #00c8ff12,0 12px 36px #0008}
+.camera{display:flex;flex-direction:column;padding:10px;min-height:500px}.toolbar{display:flex;flex-wrap:wrap;gap:7px;padding-bottom:9px}
+button,select{border:1px solid #3b8298;border-radius:7px;padding:9px 11px;font-size:12px;font-weight:750;color:#e6fbff;background:#10283b}
+button{cursor:pointer}button:disabled,select:disabled{opacity:.4;cursor:not-allowed}
+#load{background:linear-gradient(135deg,#164e83,#075985)}#start{background:linear-gradient(135deg,#047857,#065f46)}#stop{background:#334155}
+#folder{display:none}.camera-area{flex:1;min-height:320px;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,#0c1c2d,#020610 75%);border:1px solid #16718c;border-radius:9px;overflow:hidden}
+#webcam-container{width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:#8eacbd;text-align:center;padding:16px}
+#webcam-container canvas{width:100%;height:100%;max-height:75vh;object-fit:contain;transform:scaleX(-1)}
+.side{padding:22px;display:flex;flex-direction:column;gap:15px}h1{font-size:clamp(22px,3vw,32px);margin:0}.muted{font-size:12px;color:#91afc0;line-height:1.6}
+.status{padding:12px;border:1px solid #24728b;border-radius:9px;background:#071827;color:#bdefff;font-weight:700;font-size:14px}
+.map{display:grid;grid-template-columns:70px 1fr;gap:8px;align-items:center;font-size:13px}.map select{width:100%}
+.battle{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;text-align:center;padding:16px 8px;background:#071827;border:1px solid #24728b;border-radius:12px}
+.hand{font-size:clamp(42px,5vw,64px);min-height:70px}.battle small{display:block;color:#9ab8c9;margin-bottom:6px}.vs{font-weight:900;color:#67e8f9}
+#winner{font-size:22px;font-weight:900;text-align:center;min-height:30px;color:#86efac}
+.score{display:flex;justify-content:space-around;text-align:center;background:#0b1b2b;border-radius:10px;padding:12px}.score b{font-size:24px;display:block}.score span{font-size:12px;color:#9ab8c9}
+.actions{display:flex;gap:8px}.actions button{flex:1}.secondary{background:#15283a}
+@media(max-width:760px){.app{display:flex;flex-direction:column;padding:8px}.camera{min-height:48vh}.side{padding:16px}}
+</style></head>
+<body><main class="app">
+<section class="panel camera">
+ <div class="toolbar"><button id="load">載入同資料夾模型</button><button id="start" disabled>開始遊戲</button><button id="stop" disabled>停止</button></div>
+ <div class="camera-area"><div id="webcam-container">請先將 model.json、metadata.json、weights.bin 與本 HTML 放在同一個 GitHub 資料夾，再按「載入同資料夾模型」</div></div>
+</section>
+<section class="panel side">
+ <div><h1>AI 即時猜拳</h1><div class="muted">模型與本網頁放在同一個 GitHub 資料夾；使用攝影機辨識手勢，和電腦猜拳。</div></div>
+ <div class="status" id="status">等待載入模型</div>
+ <div><b>模型類別設定</b><div class="muted">將模型中的類別分別對應到剪刀、石頭、布。</div></div>
+ <div class="map">✌️ 剪刀<select id="scissors" disabled></select></div>
+ <div class="map">✊ 石頭<select id="rock" disabled></select></div>
+ <div class="map">🖐️ 布<select id="paper" disabled></select></div>
+ <div class="battle">
+  <div><small>你出的拳</small><div id="p-emoji" class="hand">❔</div><b id="p-name">等待出拳</b></div>
+  <div class="vs">VS</div>
+  <div><small>電腦出的拳</small><div id="c-emoji" class="hand">❔</div><b id="c-name">等待出拳</b></div>
+ </div>
+ <div id="winner">準備開始</div>
+ <div class="score"><div><b id="rounds">0</b><span>總回合</span></div><div><b id="wins">0</b><span>你獲勝</span></div><div><b id="losses">0</b><span>電腦獲勝</span></div><div><b id="ties">0</b><span>平手</span></div></div>
+ <div class="actions"><button class="secondary" id="reset">重設分數</button></div>
+ <div class="muted">辨識信心度需達 85%，並穩定數個畫面才會出拳。電腦會依照你出的手勢，固定選擇能獲勝的手勢，因此電腦每回合都會贏。</div>
+</section></main>
+<script>
+let model=null,webcam=null,running=false,rafId=null,predicting=false,lastGesture=null,stable=0,lastRound=0;
+let rounds=0,wins=0,losses=0,ties=0;
+const $=id=>document.getElementById(id);
+const names={scissors:{label:'剪刀',emoji:'✌️'},rock:{label:'石頭',emoji:'✊'},paper:{label:'布',emoji:'🖐️'}};
+const defeats={scissors:'paper',rock:'scissors',paper:'rock'};
+$('load').onclick=async()=>{
+ if(running)return;
+ $('load').disabled=true;$('load').textContent='模型載入中…';
+ $('status').textContent='正在讀取目前網頁資料夾中的模型…';
+ try{
+  await stopGame(false);
+  const base=new URL('./',window.location.href);
+  const modelURL=new URL('model.json',base).href;
+  const metadataURL=new URL('metadata.json',base).href;
+  model=await tmImage.load(modelURL,metadataURL);const labels=model.getClassLabels();
+  ['scissors','rock','paper'].forEach(id=>{const s=$(id);s.replaceChildren(new Option('選擇類別',''));labels.forEach(x=>s.add(new Option(x,x)));s.disabled=false;});
+  const patterns={scissors:/剪刀|scissor/i,rock:/石頭|拳頭|rock/i,paper:/布|paper/i};
+  Object.keys(patterns).forEach(id=>{const found=labels.find(x=>patterns[id].test(x));if(found)$(id).value=found;});
+  $('status').textContent='模型載入成功！請確認三種手勢對應，再開始遊戲。';$('start').disabled=!valid();$('load').textContent='重新載入模型';
+ }catch(e){console.error(e);model=null;$('status').textContent='模型載入失敗：請確認同資料夾內有 model.json、metadata.json，以及 model.json 引用的權重檔（通常為 weights.bin），並確認檔名大小寫正確。';$('load').textContent='重新載入模型';}
+ $('load').disabled=false;
+};
+function valid(){const a=['scissors','rock','paper'].map(x=>$(x).value);return a.every(Boolean)&&new Set(a).size===3;}
+['scissors','rock','paper'].forEach(id=>$(id).onchange=()=>{$('start').disabled=!model||!valid();});
+$('start').onclick=async()=>{
+ if(!model||!valid()||running)return;
+ try{webcam=new tmImage.Webcam(640,480,true);await webcam.setup();await webcam.play();$('webcam-container').replaceChildren(webcam.canvas);
+ running=true;$('start').disabled=true;$('stop').disabled=false;['scissors','rock','paper'].forEach(x=>$(x).disabled=true);
+ $('status').textContent='遊戲進行中！請將手勢放在鏡頭前。';$('winner').textContent='等待辨識你的手勢…';loop();
+ }catch(e){console.error(e);$('status').textContent='無法啟動攝影機，請允許瀏覽器使用攝影機。';await stopGame();}
+};
+$('stop').onclick=()=>stopGame();
+async function stopGame(update=true){
+ running=false;if(rafId!==null)cancelAnimationFrame(rafId);rafId=null;
+ if(webcam){try{await webcam.stop()}catch(e){}webcam=null;}
+ $('webcam-container').textContent='鏡頭已停止。按「開始遊戲」即可重新開始。';
+ $('start').disabled=!model||!valid();$('stop').disabled=true;['scissors','rock','paper'].forEach(x=>$(x).disabled=!model);
+ if(update)$('status').textContent='遊戲已停止';
+}
+async function loop(){if(!running)return;webcam.update();if(!predicting){predicting=true;try{await predict()}catch(e){console.error(e)}finally{predicting=false;}}if(running)rafId=requestAnimationFrame(loop);}
+async function predict(){
+ const ps=await model.predict(webcam.canvas),best=ps.reduce((a,b)=>a.probability>b.probability?a:b);
+ const map={};['scissors','rock','paper'].forEach(id=>map[$(id).value]=id);
+ const gesture=map[best.className];
+ if(!gesture||best.probability<.85){lastGesture=null;stable=0;$('status').textContent='請清楚展示剪刀、石頭或布…';return;}
+ $('status').textContent=`辨識到${names[gesture].label}（${Math.round(best.probability*100)}%）`;
+ if(lastGesture===gesture)stable++;else{lastGesture=gesture;stable=1;}
+ if(stable>=7&&Date.now()-lastRound>1800){playRound(gesture);lastRound=Date.now();stable=0;}
+}
+function playRound(player){
+ const computer=({scissors:'rock',rock:'paper',paper:'scissors'})[player]; // 電腦固定出能剋制玩家的手勢
+ $('p-emoji').textContent=names[player].emoji;$('p-name').textContent=names[player].label;
+ $('c-emoji').textContent=names[computer].emoji;$('c-name').textContent=names[computer].label;
+ rounds++;
+ if(player===computer){ties++;$('winner').textContent='平手！再來一局';$('winner').style.color='#fde68a';}
+ else if(defeats[player]===computer){wins++;$('winner').textContent='你贏了！🎉';$('winner').style.color='#86efac';}
+ else{losses++;$('winner').textContent='電腦獲勝！';$('winner').style.color='#fda4af';}
+ $('rounds').textContent=rounds;$('wins').textContent=wins;$('losses').textContent=losses;$('ties').textContent=ties;
+}
+$('reset').onclick=()=>{rounds=wins=losses=ties=0;['rounds','wins','losses','ties'].forEach(id=>$(id).textContent='0');$('p-emoji').textContent=$('c-emoji').textContent='❔';$('p-name').textContent=$('c-name').textContent='等待出拳';$('winner').textContent='分數已重設';};
+</script></body></html>
